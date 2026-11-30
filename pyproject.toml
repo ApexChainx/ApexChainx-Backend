@@ -26,7 +26,7 @@ dependencies = [
     "python-multipart==0.0.19",
     "PyJWT==2.8.0",
     "email-validator>=2.0",
-    "passlib[bcrypt]==1.7.4",
+    "passlib[bcrypt]==1.9.5",
     # passlib 1.7.4 is incompatible with bcrypt 5.x: its backend verification
     # probe hashes a >72-byte password, which bcrypt 5 rejects with ValueError
     # instead of silently truncating, so every hash/verify call fails.
