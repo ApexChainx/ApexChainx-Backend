@@ -3,9 +3,10 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 from passlib.context import CryptContext
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from app.core.logging_config import set_log_user
 from app.models.auth import AuthUser
 from app.models.enums import Role
 from app.db.session import get_db
@@ -55,7 +56,9 @@ def _extract_bearer_token(authorization: str | None) -> str:
 
 
 def get_current_user(
-    authorization: str | None = Header(default=None), db: Session = Depends(get_db)
+    request: Request,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
 ) -> AuthUser:
     from app.services.auth_store import AuthStore
     from app.services.token_revocation import is_revoked
@@ -65,6 +68,10 @@ def get_current_user(
     user = AuthStore.get_user_for_token(token, db=db)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    # Populate the structured logging context and request state for tracing.
+    user_label = user.email or user.id
+    set_log_user(user_label)
+    request.state.user = user_label
     return user
 
 
@@ -85,6 +92,7 @@ require_engineer = require_role(Role.engineer)
 
 
 def get_current_user_or_service(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None, alias="X-Api-Key"),
     db: Session = Depends(get_db),
@@ -105,14 +113,17 @@ def get_current_user_or_service(
             raise HTTPException(status_code=401, detail="API key has been revoked")
         if key.expires_at is not None and key.expires_at.replace(tzinfo=None) < datetime.now(timezone.utc).replace(tzinfo=None):
             raise HTTPException(status_code=401, detail="API key has expired")
+        actor_label = f"service:{key.id}"
+        set_log_user(actor_label)
+        request.state.user = actor_label
         return {
             "actor_type": "service",
-            "actor_id": f"service:{key.id}",
+            "actor_id": actor_label,
             "key_id": key.id,
             "scopes": key.scopes or [],
         }
     if authorization:
-        user = get_current_user(authorization=authorization, db=db)
+        user = get_current_user(request=request, authorization=authorization, db=db)
         return {
             "actor_type": "user",
             "actor_id": user.id,

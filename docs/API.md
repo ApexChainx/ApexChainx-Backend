@@ -1313,6 +1313,8 @@ Returns a summary of updated records and any computation errors.
 
 All routes are prefixed with `/api/v1`. The version prefix is configurable via `API_V1_PREFIX` but must start with `/`. Future breaking changes will be introduced under `/api/v2` without removing `/api/v1`.
 
+See [API_VERSIONING.md](API_VERSIONING.md) for the full versioning and deprecation policy: what counts as a breaking change, the 90-day deprecation lifecycle, response headers, and verification steps.
+
 ---
 
 ## OpenAPI / Swagger

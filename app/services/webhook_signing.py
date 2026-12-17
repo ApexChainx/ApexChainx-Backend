@@ -37,7 +37,7 @@ Webhooks include an explicit timestamp in the payload (`timestamp` field) for:
 import hmac
 import hashlib
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 # Current signature algorithm version

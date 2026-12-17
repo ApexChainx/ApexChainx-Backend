@@ -657,12 +657,17 @@ Sessions are committed and closed automatically by the dependency. Do not call `
 
 ## Logging
 
-`app/utils/logging.py` configures structured JSON logging. All log entries include:
+`app/core/logging_config.py` configures structured JSON logging (`configure_logging()` runs at app startup). `app/utils/logging.py` provides `get_structured_logger(name)` on top of it. All log entries include:
 - `timestamp` (UTC)
 - `level`
 - `message`
-- `correlation_id` (if available in request context)
+- `logger`
 - `service`: always `apexchainx-be`
+- `request_id` and `correlation_id` (same value; null outside a request)
+- `user` (user email/id, or `service:<key_id>` for API keys; null when unauthenticated)
+- `route` (request path; null outside a request)
+
+The correlation middleware sets the request context, and auth dependencies set the `user` field. Extra keyword arguments passed to the structured logger are emitted as additional JSON fields.
 
 Do not use `print()` in application code. Use the logger from `app/utils/logging.py`.
 

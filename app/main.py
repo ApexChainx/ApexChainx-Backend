@@ -6,12 +6,15 @@ from redis import Redis
 
 from app.api.v1.router import api_router
 from app.core.config import settings, validate_critical_settings
+from app.core.logging_config import configure_logging
 from app.db.session import engine
 from app.middleware.correlation import CorrelationMiddleware
 from app.middleware.payload_size import PayloadSizeMiddleware
 from app.middleware.idempotency import IdempotencyMiddleware
+from app.middleware.security_headers import SecurityHeadersMiddleware
 
 validate_critical_settings(settings)
+configure_logging()
 
 async def check_database() -> bool:
     try:

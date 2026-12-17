@@ -1,69 +1,55 @@
-import json
 import logging
-import time
-from typing import Any, Dict, Optional
-from datetime import datetime, timezone
+from typing import Any
 
-from app.utils.correlation import get_correlation_id
+from app.core.logging_config import JsonFormatter, configure_logging
 
 
 class StructuredLogger:
-    """Structured logger that includes correlation IDs and consistent formatting."""
-    
+    """Structured logger that emits standardized JSON fields.
+
+    Request fields (``request_id``, ``correlation_id``, ``user``, ``route``)
+    are read from the request logging context at format time, so callers do
+    not need to pass them for every log line. Explicit keyword arguments are
+    emitted as extra fields and override context values when present.
+    """
+
     def __init__(self, name: str):
         self.logger = logging.getLogger(name)
-    
-    def _format_message(self, level: str, message: str, **kwargs) -> str:
-        """Format a log message with structured context."""
-        log_entry = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "level": level,
-            "message": message,
-            "logger": self.logger.name,
-        }
-        
-        # Add correlation ID if available
-        correlation_id = get_correlation_id()
-        if correlation_id:
-            log_entry["correlation_id"] = correlation_id
-        
-        # Add any additional context
-        for key, value in kwargs.items():
-            if key not in log_entry:
-                log_entry[key] = value
-        
-        return json.dumps(log_entry)
-    
-    def debug(self, message: str, **kwargs):
+
+    def _emit(self, level: int, message: str, *, exc_info: bool = False, **kwargs: Any) -> None:
+        self.logger.log(level, message, extra={"structured_fields": kwargs}, exc_info=exc_info)
+
+    def debug(self, message: str, **kwargs: Any) -> None:
         """Log a debug message."""
-        self.logger.debug(self._format_message("DEBUG", message, **kwargs))
-    
-    def info(self, message: str, **kwargs):
+        self._emit(logging.DEBUG, message, **kwargs)
+
+    def info(self, message: str, **kwargs: Any) -> None:
         """Log an info message."""
-        self.logger.info(self._format_message("INFO", message, **kwargs))
-    
-    def warning(self, message: str, **kwargs):
+        self._emit(logging.INFO, message, **kwargs)
+
+    def warning(self, message: str, **kwargs: Any) -> None:
         """Log a warning message."""
-        self.logger.warning(self._format_message("WARNING", message, **kwargs))
-    
-    def error(self, message: str, **kwargs):
+        self._emit(logging.WARNING, message, **kwargs)
+
+    def error(self, message: str, **kwargs: Any) -> None:
         """Log an error message."""
-        self.logger.error(self._format_message("ERROR", message, **kwargs))
-    
-    def critical(self, message: str, **kwargs):
+        self._emit(logging.ERROR, message, **kwargs)
+
+    def critical(self, message: str, **kwargs: Any) -> None:
         """Log a critical message."""
-        self.logger.critical(self._format_message("CRITICAL", message, **kwargs))
-    
-    def exception(self, message: str, **kwargs):
+        self._emit(logging.CRITICAL, message, **kwargs)
+
+    def exception(self, message: str, **kwargs: Any) -> None:
         """Log an exception with traceback."""
-        kwargs["exception"] = True
-        self.logger.error(self._format_message("ERROR", message, **kwargs), exc_info=True)
+        self._emit(logging.ERROR, message, exc_info=True, **kwargs)
 
 
 def get_structured_logger(name: str) -> StructuredLogger:
     """Get a structured logger instance."""
     return StructuredLogger(name)
 
+
+__all__ = ["StructuredLogger", "get_structured_logger", "JsonFormatter", "configure_logging"]
 
 # Create default structured loggers for common modules
 api_logger = get_structured_logger("api")

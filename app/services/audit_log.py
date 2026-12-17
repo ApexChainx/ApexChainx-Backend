@@ -73,13 +73,12 @@ class AuditLogService:
         """
         Simplified log method for compatibility with existing code.
         Uses its own session if not provided.
-        
+
         When DATABASE_AUDIT_URL is configured, writes go through the
         audit-specific DB role/connection for least-privilege isolation.
         """
         factory = AuditSessionLocal if settings.DATABASE_AUDIT_URL else self.db_session_factory
         with factory() as db:
-        with self.db_session_factory() as db:
             self.log_event(db, event_type, details=details)
 
 

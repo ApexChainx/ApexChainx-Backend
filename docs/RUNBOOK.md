@@ -76,6 +76,23 @@ All endpoints return JSON.
 
 The Docker `HEALTHCHECK` uses `/health/liveness` every 30 s.
 
+## Post-Deploy Verification
+
+Run the smoke test after a deploy to verify health, auth, outage creation, SLA computation, and read paths:
+
+```bash
+# Against a local or Docker Compose stack
+python scripts/smoke_test.py --base-url http://localhost:8000
+
+# Against staging or production (use a dedicated smoke account)
+python scripts/smoke_test.py --base-url https://api.apexchainx.com \
+  --email "$SMOKE_EMAIL" --password "$SMOKE_PASSWORD"
+```
+
+Every step prints `PASS` or `FAIL`; the script exits non-zero if any step fails. It does not print passwords or access tokens. Each run creates one `smoke-*` outage; remove it with an admin account if needed. Use `--allow-degraded` only when you intentionally accept degraded readiness (for example, Celery is down during a partial rollout).
+
+For demo data in local environments, run `python scripts/seed_data.py` after migrations.
+
 ## Service Management
 
 ### Scale workers
