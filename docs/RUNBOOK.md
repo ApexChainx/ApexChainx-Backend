@@ -279,138 +279,164 @@ print('Reserved tasks:', inspect.reserved())
 
 ---
 
-### Scenario 3 — Celery Workers Stuck
+### Scenario 3 — Stuck Celery Jobs and Poison Tasks
 
 #### Symptoms
 
-- Tasks are enqueued (visible in Redis) but not being processed.
-- `docker compose logs worker` shows no recent task execution or is stuck on a single long-running task.
+- Jobs remain `pending` or `started` beyond their normal processing time.
+- `docker compose logs worker` shows no recent task execution, repeated failures for one task, or a worker stuck on a long-running task.
 - `/api/v1/sla/disputes` resolution notifications are delayed.
-- Webhook retries have stopped but the queue is not empty.
+- Webhook retries have stopped, or the default queue continues to grow.
 
 #### Triage
 
 ```bash
-# 1. List active, reserved, and scheduled tasks
-docker compose exec web python -c "
-from app.tasks.celery_app import celery_app
-i = celery_app.control.inspect()
-print('Active:', i.active())
-print('Reserved:', i.reserved())
-print('Scheduled:', i.scheduled())
-print('Stats:', i.stats())
-"
+# 1. Check service health and recent task errors
+docker compose ps worker beat redis
+docker compose logs --since=15m --tail=200 worker
 
-# 2. Check queue depth directly in Redis
-docker compose exec redis redis-cli llen celery          # default queue
-docker compose exec redis redis-cli llen webhooks        # webhook queue (if separate)
+# 2. Confirm workers respond, then inspect active, reserved, and scheduled tasks
+docker compose exec worker celery -A app.tasks.celery_app inspect ping
+docker compose exec worker celery -A app.tasks.celery_app inspect active
+docker compose exec worker celery -A app.tasks.celery_app inspect reserved
+docker compose exec worker celery -A app.tasks.celery_app inspect scheduled
+docker compose exec worker celery -A app.tasks.celery_app inspect stats
 
-# 3. Look for stuck / zombie worker processes
-docker compose exec worker ps aux | grep celery
-
-# 4. Check worker logs for tracebacks or hung tasks
-docker compose logs --tail=200 worker
+# 3. Check the default Redis queue depth (use the configured queue name if different)
+docker compose exec redis redis-cli LLEN celery
 ```
+
+For jobs tracked by the application, use the authorized Jobs API rather than
+querying or editing the database directly:
+
+- Jobs endpoints require engineer authorization; cancellation requires admin
+  authorization.
+- `GET /api/v1/jobs?status=pending&limit=100` and
+  `GET /api/v1/jobs?status=started&limit=100` list candidate jobs.
+- `GET /api/v1/jobs/{job_id}` shows the job record and its Celery task ID.
+  `GET /api/v1/jobs/{job_id}/progress` provides progress details.
+- Compare `created_at`, `started_at`, and `updated_at` against that task's
+  normal runtime. A `pending` job alone does not prove a worker is stuck.
+
+The inspection output and job details can contain task arguments, payloads, and
+errors. Keep them in the approved incident channel and redact secrets and
+personal data before sharing.
 
 #### Mitigation
 
-```bash
-# Soft shutdown — workers finish current tasks then exit
-docker compose exec worker celery -A app.tasks.celery_app control shutdown
+1. Identify whether the delay is broker/worker availability, a long-running
+   task, or repeated failure of the same task. Check the traceback and any
+   corresponding job record before changing state.
+2. Resolve the underlying dependency or input problem first. Do not retry a
+   task while its cause remains; application tasks may repeat side effects.
+3. For an eligible tracked job, an engineer can call
+   `POST /api/v1/jobs/{job_id}/retry`. The API accepts only `failure` or
+   `revoked` jobs and enforces that job's retry limit (default: 3). The retry
+   re-enqueues the saved job payload and records an audit event. Confirm the
+   payload is safe to replay before using it.
+4. To suppress a known task that should not run again, prefer the application's
+   `DELETE /api/v1/jobs/{job_id}` for a tracked job (admin authorization
+   required). For a task without a job record, use a targeted Celery revoke only
+   when its task ID is known and suppression is approved:
 
-# Hard restart if soft shutdown hangs (waits 30 s, then kills)
-docker compose restart worker beat
+   ```bash
+   docker compose exec worker celery -A app.tasks.celery_app control revoke <celery-task-id>
+   ```
 
-# Kubernetes
-kubectl rollout restart deployment/celery-worker -n <namespace>
-kubectl rollout restart deployment/celery-beat -n <namespace>
+   Revocation prevents a worker from starting a task it has not begun; it does
+   not terminate a task already executing. Do not use `terminate=True` or
+   `SIGKILL` as routine remediation.
+5. If a worker is genuinely unresponsive after collecting diagnostics, restart
+   the affected worker. In a scaled deployment, use the platform's controls to
+   target only the affected instance; `docker compose restart worker` restarts
+   the Compose worker service:
 
-# Revoke a specific stuck task (get task ID from inspect.active())
-docker compose exec web python -c "
-from app.tasks.celery_app import celery_app
-celery_app.control.revoke('<task-id>', terminate=True, signal='SIGKILL')
-"
+   ```bash
+   docker compose restart worker
+   ```
 
-# If the queue is poisoned with undeserializable tasks, purge it
-# WARNING: this discards all queued tasks
-docker compose exec worker celery -A app.tasks.celery_app purge -f
-```
+   `task_acks_late=True` means work from a worker that exits unexpectedly may
+   be delivered again. Confirm the task is safe to execute more than once.
+   Restart or scale beat only when its scheduling process is the identified
+   problem; run exactly one beat instance.
+
+#### Poison-message handling
+
+This deployment does not configure a general Celery dead-letter queue. The
+webhook dead-letter state is application-managed and applies only to webhook
+deliveries; it is not a holding queue for arbitrary Celery messages.
+
+- If a repeatedly failing task has an inspectable task ID, use its logs and
+  related job or delivery record to find the cause. Correct the cause, then use
+  the authorized retry/replay path for that record, or revoke that specific
+  task when it must not run.
+- For a malformed message that cannot be inspected or tied to a task ID, stop
+  and escalate to the broker/service owner for an approved, message-preserving
+  quarantine and recovery plan. Do not edit Redis keys or remove messages by
+  hand.
+- Never run `celery purge` to clear one poison message: it discards all queued
+  work, including unrelated jobs. Any queue-wide discard requires incident
+  commander approval, a documented impact assessment, and a recovery plan.
+
+#### Verification
+
+- `inspect ping` returns at least one responding worker; active/reserved task
+  output is consistent with expected workload.
+- The affected job progresses to `success` or a reviewed terminal state, and
+  its progress/error details agree with the worker logs.
+- Queue depth is stable or decreasing, and the same task is not repeatedly
+  failing or being redelivered.
+- Confirm affected scheduled tasks continue to run; check beat logs if the
+  incident involved scheduling.
 
 #### Follow-up
 
-- Review task timeout settings (`task_soft_time_limit`, `task_time_limit` in `celery_app.py`).
-- Add Flower or Prometheus Celery exporter for visibility into task throughput.
-- Investigate the root cause of the stuck task (external API timeout, DB deadlock, etc.).
+- Record the task ID, job/delivery ID, cause, action, and verification results
+  in the incident record. Redact credentials and sensitive payload data.
+- Investigate the underlying cause (for example, an external API timeout,
+  database contention, or invalid task input) and add a focused alert or test
+  if the failure mode can recur.
 
 ---
 
-### Scenario 4 — Webhook Dead-Letter Queue (DLQ) Spike
+### Scenario 4 — Webhook Dead-Letter Deliveries
 
 #### Symptoms
 
-- A large backlog of failed webhook deliveries accumulates.
+- The application has accumulated webhook deliveries in its `dead_letter`
+  state.
 - Consumer systems report missing or delayed events.
 - `docker compose logs worker` shows repeated `HTTPStatusError` (4xx/5xx from the target endpoint) or `httpx.ConnectError`.
-- The webhook retry counter in the database is at or near maximum retries for many records.
 
 #### Triage
 
-```bash
-# 1. Check the current size of the webhook retry queue
-docker compose exec redis redis-cli llen webhooks   # adjust queue name as configured
-
-# 2. Query the database for failed / max-retry webhooks
-docker compose exec web python -c "
-from app.db.session import SessionLocal
-from app.models.webhook import WebhookDelivery  # adjust import path
-db = SessionLocal()
-try:
-    from sqlalchemy import func
-    rows = db.execute(
-        'SELECT status, COUNT(*) FROM webhook_deliveries GROUP BY status'
-    ).fetchall()
-    for r in rows: print(dict(r))
-finally:
-    db.close()
-"
-
-# 3. Inspect the target endpoint health from the worker network
-docker compose exec worker curl -sv <target-webhook-url>
-
-# 4. Check for signature mismatch errors in worker logs
-docker compose logs worker | grep -i "signature\|401\|403\|webhook"
-```
+Use the admin-authorized API to inspect dead-letter records for the affected
+webhook: `GET /api/v1/webhooks/{webhook_id}/dead-letter-deliveries?limit=50`.
+Review the error, response status, attempt count, and timestamp alongside
+`docker compose logs --since=15m --tail=200 worker`. Check target endpoint
+health and credentials through approved channels; avoid verbose requests that
+could expose authorization headers or signed payloads in logs.
 
 #### Mitigation
 
-```bash
-# If the target is temporarily unreachable, pause delivery and let tasks expire gracefully
-# Set a short circuit-break by raising max_retries temporarily via env var if supported
+Correct the receiver, network, or webhook configuration issue first. An
+administrator can then replay one reviewed delivery with
+`POST /api/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay`. Replay
+resets its delivery attempt/error state and dispatches it immediately; confirm
+the consumer can safely handle a repeated event, and avoid bulk replay until
+the first replay has been verified.
 
-# Once the target is healthy, trigger a re-queue of stuck deliveries
-# (run in web container where app context is available)
-docker compose exec web python -c "
-import asyncio
-from app.tasks.webhook_tasks import retry_failed_webhooks
-asyncio.run(retry_failed_webhooks())    # adjust to actual task name
-"
+#### Verification
 
-# Or kick it via Celery directly
-docker compose exec web python -c "
-from app.tasks.webhook_tasks import deliver_webhook
-# Re-enqueue specific delivery IDs identified in triage step 2
-deliver_webhook.delay(<delivery_id>)
-"
-
-# If the consumer's secret rotated and signatures are failing, update the webhook secret
-# in the database and notify the consumer of the new secret
-```
+- The replay request succeeds and the delivery is no longer listed as
+  dead-lettered.
+- Worker logs and the receiver confirm the expected delivery; if it fails
+  again, inspect the new delivery error before attempting another replay.
 
 #### Follow-up
 
-- Add a DLQ alert: alert when `webhook_deliveries` with `status='failed'` exceeds a threshold (e.g., 50 records).
-- Review and test exponential back-off and jitter configuration in `webhook_tasks.py`.
-- Consider a dead-letter queue in Redis that holds permanently failed deliveries for manual inspection rather than silently discarding them.
+- Alert on growth of webhook deliveries in the application's dead-letter
+  state, and review the retry/backoff configuration in `webhook_tasks.py`.
 
 ---
 
