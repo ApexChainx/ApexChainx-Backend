@@ -45,6 +45,63 @@ There are many ways to contribute to ApexChainx:
 - Soroban CLI
 - Stellar CLI
 
+### ☁️ Codespaces Onboarding (recommended — zero local setup)
+
+The fastest way to contribute is via [GitHub Codespaces](https://github.com/features/codespaces).
+A pre-configured dev container starts a Python 3.11 environment with PostgreSQL 15 and Redis 7
+already running. You can be ready to run tests in under 60 seconds.
+
+#### Step 1 — Open a Codespace
+
+1. **Fork** the repository on GitHub (click the **Fork** button on the repo page).
+2. On your fork, click **Code → Codespaces → Create codespace on main**.  
+   GitHub will build the container using `.devcontainer/devcontainer.json`.
+
+#### Step 2 — Wait for postCreate to finish
+
+The `postCreateCommand` runs automatically:
+
+```bash
+pip install -e .
+# waits for Postgres to be ready, then:
+alembic upgrade head
+```
+
+You will see a ✅ in the terminal when it is done.
+
+#### Step 3 — Run the welcome check
+
+```bash
+make welcome
+```
+
+This installs all dev dependencies, verifies the app imports cleanly, and runs the full test suite.
+A clean run confirms your environment is working end-to-end.
+
+#### Step 4 — Pick an issue and create your branch
+
+```bash
+# Sync with upstream first
+git fetch upstream
+git checkout -b fix/your-issue-description upstream/main
+```
+
+#### Tips for Codespaces
+
+| Task | Command |
+|------|---------|
+| Install/refresh deps | `pip install -e ".[dev]"` |
+| Run linter | `make lint` |
+| Run type checker | `make typecheck` |
+| Run tests | `make test` |
+| Run all quality gates | `make ci` |
+| Start the API | `uvicorn app.main:app --reload` |
+| Apply migrations | `make migrate` |
+
+Port `8000` is forwarded automatically — the Swagger UI is available at the **Ports** tab.
+
+---
+
 ### Fork and Clone
 
 1. **Fork the repository** on GitHub
@@ -58,7 +115,7 @@ There are many ways to contribute to ApexChainx:
    ```
 3. **Add upstream remote**:
    ```bash
-   git remote add upstream https://github.com/ApexChainx/ApexChainx-Frontend.git
+   git remote add upstream https://github.com/ApexChainx/ApexChainx-Backend.git
    ```
 
 ### Setup Development Environment
@@ -80,11 +137,28 @@ source .venv/bin/activate
 # On Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env — never commit it
 # Edit .env with your config
 alembic upgrade head
+
+# Seed the dev database with synthetic data
+python -m app.cli.seed --outages 100 --devices 20 --payments 50 --seed 42
+
+# Or clear existing data first (idempotent)
+python -m app.cli.seed --force --outages 100 --devices 20 --payments 50 --seed 42
+
 uvicorn app.main:app --reload
 ```
+
+### Pre-commit Setup
+
+This project uses [ruff](https://docs.astral.sh/ruff/) for fast linting and formatting.
+
+```bash
+pip install pre-commit
+pre-commit install
+```
+
+Now `ruff check --fix` and `ruff format` run automatically on every commit.
 
 **Smart Contracts:**
 ```bash
@@ -140,9 +214,10 @@ npm run type-check
 pytest
 pytest -v
 pytest --cov=app --cov-report=html
-black app/          # auto-format
-flake8 app/         # lint
+ruff check app/     # lint (replaces flake8)
+ruff format app/    # format (replaces black)
 mypy app/           # type-check
+python scripts/lint_migrations.py  # migration raw-SQL lint
 ```
 
 **Smart Contracts:**
@@ -198,6 +273,32 @@ Then open a pull request on GitHub with:
 - **Testing notes** (how you tested the changes)
 - **Related issue**: `Closes #123` or `Fixes #456`
 
+### Backend checks that match CI
+
+Pull requests run `.github/workflows/pr.yml` on Python 3.11 with PostgreSQL 16. Run the same steps before pushing:
+
+```bash
+pip install -e ".[dev]"
+ruff check app tests
+ruff format --check app tests
+mypy app
+python scripts/lint_migrations.py
+python scripts/lint_test_filenames.py
+alembic upgrade head
+ENVIRONMENT=test CELERY_TASK_ALWAYS_EAGER=true USE_REDIS_RATE_LIMITER=false \
+  pytest tests --ignore=tests/benchmarks --ignore=tests/chaos --ignore=tests/properties
+```
+
+CI also sets `SECRET_KEY`, `WEBHOOK_SECRET_ENCRYPTION_KEY`, `DATABASE_URL` and `WEBHOOK_URL_VALIDATOR_BYPASS=true`.
+The property, benchmark and chaos suites run nightly, not on pull requests.
+
+**Branches and pull requests**
+
+- Branch from `main` with a prefix such as `feat/`, `fix/` or `docs/`; never push to `main` directly.
+- Link the issue with `Closes #<number>` and say what you did not run or test.
+- A schema change needs an Alembic migration ([alembic/README.md](alembic/README.md)).
+- A new setting must be added to `.env.example`, or `tests/test_env_example_completeness.py` fails.
+
 ## 🎨 Code Style Guidelines
 
 ### Frontend (TypeScript/React)
@@ -251,21 +352,19 @@ from app.api.deps import get_current_user
 
 router = APIRouter()
 
+
 @router.post("/payments", response_model=PaymentResponse)
-async def create_payment(
-    payment: PaymentCreate,
-    current_user = Depends(get_current_user)
-) -> PaymentResponse:
+async def create_payment(payment: PaymentCreate, current_user=Depends(get_current_user)) -> PaymentResponse:
     """
     Create a new payment transaction on Stellar network.
-    
+
     Args:
         payment: Payment details including amount and destination
         current_user: Currently authenticated user
-        
+
     Returns:
         PaymentResponse with transaction hash and status
-        
+
     Raises:
         HTTPException: If payment creation fails
     """
@@ -398,6 +497,9 @@ describe('WalletConnect', () => {
 # Run all tests
 pytest
 
+# Reject lookalike / leftover test file names (also runs in CI)
+python scripts/lint_test_filenames.py
+
 # Run specific test file
 pytest tests/test_payment_service.py
 
@@ -410,20 +512,25 @@ pytest --cov=app --cov-report=html
 import pytest
 from app.services.stellar.payment_service import PaymentService
 
+
 @pytest.mark.asyncio
 async def test_create_payment():
     """Test payment creation on Stellar network"""
     service = PaymentService(network="testnet")
-    
-    result = await service.create_payment(
-        source_secret="S...",
-        destination="G...",
-        amount="10.00"
-    )
-    
+
+    result = await service.create_payment(source_secret="S...", destination="G...", amount="10.00")
+
     assert result["status"] == "success"
     assert "tx_hash" in result
 ```
+
+**One canonical file per subject.** Name a test file after what it tests, and do
+not edit a file in place with a trailing marker. `scripts/lint_test_filenames.py`
+rejects filenames that end in a leftover marker (`_old`, `_copy`, `_bak`,
+`_tmp`, `_final`, `_v2`, a run of repeated characters such as `...238hhh`), two
+files whose names normalise to the same stem, and any `test_*.py` that contains
+no test function. It runs in CI (`.github/workflows/test-filename-lint.yml`) and
+locally in under a second.
 
 ### Smart Contract Tests
 
@@ -434,6 +541,23 @@ cargo test
 # Run with output
 cargo test -- --nocapture
 ```
+
+### What CI runs
+
+The `PR` workflow runs tests against Postgres and Redis services, applies every migration to a clean database, and compares the API schema with `docs/openapi.snapshot.json`. After an intentional API change run `make openapi-update` and commit the snapshot.
+
+### Test types and markers
+
+| Scope | Command |
+|---|---|
+| Unit and integration | `pytest tests --ignore=tests/benchmarks --ignore=tests/chaos --ignore=tests/properties` |
+| Needs Postgres | `docker compose up -d postgres && pytest -m postgres` |
+| Needs Redis | `docker compose up -d redis && pytest -m redis` |
+| Property based | `pytest tests/properties` |
+| Benchmarks | `pytest tests/benchmarks` |
+| Chaos | `pytest tests/chaos` |
+
+A marked test is skipped, not failed, when its service is unreachable (see `tests/conftest.py`).
 
 ## 📚 Documentation Guidelines
 

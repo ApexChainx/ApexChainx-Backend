@@ -29,10 +29,7 @@ X-Webhook-Signature-Version: 1
 - **Immutability:** Same across all retry attempts and signature versions
 - **Location:** Top-level `timestamp` field in JSON payload
 
-**Three Usage Patterns:**
-1. **Idempotency:** Store `(webhook_id, timestamp)` to deduplicate retried deliveries
-2. **Freshness Validation** (optional): Reject timestamps > 1 hour old
-3. **Audit Trails:** Correlate event occurrence vs delivery/processing times
+
 
 ### 3. Future Signing Changes - Safe & Backward Compatible
 
@@ -43,13 +40,7 @@ X-Webhook-Signature-Version: 1
 - Old receivers work unchanged (ignore headers they don't understand)
 - New receivers upgrade incrementally
 
-**Evolutionary Path:**
-```
-Phase 1: Deploy dual-signing (v1 + v2)
-Phase 2: Monitor adoption of v2 via headers/metrics
-Phase 3: After 6+ months, announce v1 deprecation
-Phase 4: Remove v1 support in later release
-```
+
 
 ---
 
@@ -137,20 +128,17 @@ X-Webhook-Signature-Version: 1
 import hmac
 import hashlib
 
+
 def verify_webhook(request_body: str, headers: dict, secret: str) -> bool:
     # Read signature version (enables future algorithm evolution)
-    sig_version = int(headers.get('X-Webhook-Signature-Version', '1'))
-    signature_header = headers.get('X-Webhook-Signature', '')
-    
+    sig_version = int(headers.get("X-Webhook-Signature-Version", "1"))
+    signature_header = headers.get("X-Webhook-Signature", "")
+
     if sig_version == 1:
         # HMAC-SHA256 verification
-        provided_sig = signature_header.replace('sha256=', '')
-        expected_sig = hmac.new(
-            secret.encode(),
-            request_body.encode(),
-            hashlib.sha256
-        ).hexdigest()
-        
+        provided_sig = signature_header.replace("sha256=", "")
+        expected_sig = hmac.new(secret.encode(), request_body.encode(), hashlib.sha256).hexdigest()
+
         return hmac.compare_digest(expected_sig, provided_sig)
     elif sig_version == 2:
         # Future algorithm (e.g., EdDSA)
@@ -176,11 +164,16 @@ class DeliveredWebhook(db.Model):
     payload_hash = Column(String)
     processed_at = Column(DateTime)
 
+
 # Query to check if webhook was already processed
-existing = db.query(DeliveredWebhook).filter(
-    DeliveredWebhook.webhook_id == webhook_id,
-    DeliveredWebhook.timestamp == datetime.fromisoformat(payload['timestamp'])
-).first()
+existing = (
+    db.query(DeliveredWebhook)
+    .filter(
+        DeliveredWebhook.webhook_id == webhook_id,
+        DeliveredWebhook.timestamp == datetime.fromisoformat(payload["timestamp"]),
+    )
+    .first()
+)
 
 if existing:
     return 200  # Already processed, return success
@@ -213,7 +206,7 @@ if existing:
 
 1. **Database Migration:**
    ```bash
-   alembic upgrade 0016_webhook_signature_versioning
+   alembic upgrade 0016_webhook_sig_versioning
    ```
 
 2. **Syntax Check:**

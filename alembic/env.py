@@ -2,16 +2,26 @@ from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
 
+import app.models.job
+import app.models.orm.outage
+import app.models.orm.outage_event
+import app.models.orm.payment
+import app.models.orm.sla
+import app.models.sla_dispute
+import app.models.webhook  # noqa: F401
 from alembic import context
+from app.core.config import settings
 
 # Import all ORM models so Alembic can detect them
 from app.db.base import Base
+import app.models.orm.audit_log  # noqa: F401
 import app.models.orm.outage  # noqa: F401
 import app.models.orm.outage_event  # noqa: F401
-import app.models.orm.sla     # noqa: F401
+import app.models.orm.sla  # noqa: F401
 import app.models.orm.payment  # noqa: F401
 import app.models.job  # noqa: F401
 import app.models.webhook  # noqa: F401
+import app.models.auth_attempt  # noqa: F401
 import app.models.sla_dispute  # noqa: F401
 
 from app.core.config import settings
@@ -22,7 +32,7 @@ config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

@@ -14,15 +14,20 @@ stable set of fields:
 
 Request context is stored in ``contextvars`` so async handlers, services, and
 Celery tasks see the same values without passing arguments around.
+
+The handler is configured with ``LOG_FORMAT=json`` for JSON lines. The default
+``plaintext`` format still stamps ``correlation_id`` on every record through
+``CorrelationIdFilter``.
 """
 from __future__ import annotations
 
 import json
 import logging
+import logging.config
 import os
 import sys
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 SERVICE_NAME = "apexchainx-be"
@@ -36,20 +41,20 @@ route_var: ContextVar[Optional[str]] = ContextVar("log_route", default=None)
 
 def set_request_id(request_id: Optional[str]) -> None:
     request_id_var.set(request_id)
+    correlation_id_var.set(request_id)
 
 
 def get_request_id() -> Optional[str]:
-    return request_id_var.get() or correlation_id_var.get()
+    return request_id_var.get()
 
 
 def set_correlation_id(correlation_id: Optional[str]) -> None:
     correlation_id_var.set(correlation_id)
-    if request_id_var.get() is None:
-        request_id_var.set(correlation_id)
+    request_id_var.set(correlation_id)
 
 
 def get_correlation_id() -> Optional[str]:
-    return correlation_id_var.get() or request_id_var.get()
+    return correlation_id_var.get()
 
 
 def set_log_user(user: Optional[str]) -> None:
@@ -102,14 +107,31 @@ def get_log_context() -> dict[str, Optional[str]]:
     request_id = get_request_id()
     if request_id is None:
         request_id = correlation
-    if correlation is None:
-        correlation = request_id
     return {
         "request_id": request_id,
         "correlation_id": correlation,
         "user": get_log_user(),
         "route": get_log_route(),
     }
+
+
+class CorrelationIdFilter(logging.Filter):
+    """Stamp the current request context onto every log record.
+
+    Attaches ``correlation_id`` (plus ``request_id``, ``user`` and ``route``)
+    so plain-text format strings and standard-library loggers can resolve the
+    fields without extra wiring. Missing values become ``""`` so format
+    strings never raise ``KeyError``.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        correlation_id = get_correlation_id() or ""
+        context = get_log_context()
+        record.correlation_id = correlation_id
+        record.request_id = context["request_id"] or correlation_id
+        record.user = context["user"] or ""
+        record.route = context["route"] or ""
+        return True
 
 
 _STANDARD_RECORD_ATTRS = set(
@@ -122,13 +144,19 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         entry: dict[str, Any] = {
-            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "message": record.getMessage(),
             "logger": record.name,
             "service": SERVICE_NAME,
         }
-        entry.update(get_log_context())
+        context = get_log_context()
+        for field in CONTEXT_FIELDS:
+            if context.get(field) is None:
+                stamped = getattr(record, field, None)
+                if stamped not in (None, ""):
+                    context[field] = stamped
+        entry.update(context)
 
         # Per-record fields supplied via ``extra={"structured_fields": {...}}``
         structured = getattr(record, "structured_fields", None)
@@ -147,30 +175,54 @@ class JsonFormatter(logging.Formatter):
 
         if record.exc_info:
             entry["exception"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            entry["exception"] = record.exc_text
 
         return json.dumps(entry, default=str)
 
 
-_CONFIGURED_MARKER = "_apexchainx_json_handler"
+class _JsonFormatter(JsonFormatter):
+    """Backward-compatible name used by the dictConfig JSON formatter."""
 
 
 def configure_logging(level: str | int | None = None) -> None:
-    """Attach the JSON handler to the root logger once.
+    """Configure root logging from ``LOG_LEVEL`` and ``LOG_FORMAT``.
 
-    The level defaults to the ``LOG_LEVEL`` environment variable (``INFO`` if
-    unset). Calling this function more than once is a no-op.
+    Set ``LOG_FORMAT=json`` for JSON lines with the standard fields; the
+    default is human-readable plaintext with the correlation ID. Calling this
+    function again replaces the console handler instead of adding a second one.
     """
-    root = logging.getLogger()
-    if any(getattr(handler, _CONFIGURED_MARKER, False) for handler in root.handlers):
-        return
-
     if level is None:
         level = os.getenv("LOG_LEVEL", "INFO")
     if isinstance(level, str):
         level = level.upper()
+    log_format = os.getenv("LOG_FORMAT", "plaintext").lower()
 
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter())
-    setattr(handler, _CONFIGURED_MARKER, True)
-    root.addHandler(handler)
-    root.setLevel(level)
+    logging.config.dictConfig(
+        {
+            "version": 1,
+            "disable_existing_loggers": False,
+            "filters": {
+                "correlation_id": {
+                    "()": "app.core.logging_config.CorrelationIdFilter",
+                }
+            },
+            "formatters": {
+                "plain": {
+                    "format": "%(asctime)s [%(levelname)s] %(name)s %(correlation_id)s: %(message)s",
+                },
+                "json": {
+                    "()": "app.core.logging_config._JsonFormatter",
+                },
+            },
+            "handlers": {
+                "console": {
+                    "class": "logging.StreamHandler",
+                    "formatter": "json" if log_format == "json" else "plain",
+                    "stream": "ext://sys.stdout",
+                    "filters": ["correlation_id"],
+                }
+            },
+            "root": {"level": level, "handlers": ["console"]},
+        }
+    )

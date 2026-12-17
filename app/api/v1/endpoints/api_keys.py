@@ -1,11 +1,13 @@
-from datetime import datetime
-from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
+from app.api.coded_errors import CodedHTTPException
+from app.core.security import require_admin
 from app.db.session import get_db
-from app.core.security import require_admin, get_current_user
 from app.models.auth import AuthUser
 from app.services.api_key_store import create_api_key, list_api_keys, revoke_key
 from app.services.audit_log import audit_log
@@ -13,27 +15,82 @@ from app.services.audit_log import audit_log
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
 
 
+# Canonical scope registry — matches the scope table documented in docs/API.md.
+# Keys must be created with scopes from this set; anything else is a typo and
+# is rejected at creation time (422) so a mistyped scope can neither silently
+# fail everywhere nor grant an unintended permission (#270).
+KNOWN_SCOPES = frozenset(
+    {
+        "outages:read",
+        "outages:write",
+        "sla:read",
+        "sla:write",
+        "payments:read",
+        "payments:write",
+        "webhooks:read",
+        "webhooks:write",
+        "admin:full",
+    }
+)
+
+
+def _is_expired(expires_at: datetime | None) -> bool:
+    """True when the key has a past-or-present expiry (i.e. is dead)."""
+    if expires_at is None:
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    return expires_at <= datetime.now(UTC)
+
+
+def _key_status(revoked_at, expires_at) -> str:
+    """Effective key status: revoked > expired > active."""
+    if revoked_at is not None:
+        return "revoked"
+    if _is_expired(expires_at):
+        return "expired"
+    return "active"
+
+
 class ApiKeyCreateRequest(BaseModel):
-    name: Optional[str] = None
-    scopes: list[str] = []
-    expires_at: Optional[datetime] = None
+    name: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    expires_at: datetime | None = None
+
+    @field_validator("scopes")
+    @classmethod
+    def validate_scopes(cls, scopes: list[str]) -> list[str]:
+        unknown = sorted(set(scopes) - KNOWN_SCOPES)
+        if unknown:
+            raise ValueError(f"Unknown API key scope(s): {', '.join(unknown)}")
+        return scopes
+
+    @field_validator("expires_at")
+    @classmethod
+    def validate_expiry(cls, expires_at: datetime | None) -> datetime | None:
+        if expires_at is not None:
+            candidate = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+            if candidate <= datetime.now(UTC):
+                raise ValueError("expires_at must be in the future")
+        return expires_at
 
 
 class ApiKeyCreateResponse(BaseModel):
     id: str
-    name: Optional[str]
+    name: str | None
     raw_key: str
     message: str = "Store this key securely. It will not be shown again."
 
 
 class ApiKeyItem(BaseModel):
     id: str
-    name: Optional[str]
+    name: str | None
     scopes: list[str]
-    expires_at: Optional[datetime]
-    revoked_at: Optional[datetime]
+    expires_at: datetime | None
+    revoked_at: datetime | None
     created_at: datetime
     created_by: str
+    status: str
 
 
 class ApiKeyListResponse(BaseModel):
@@ -50,6 +107,10 @@ def create_api_key_endpoint(
     current_user: AuthUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    """Create an API key. The raw key is returned only in this response.
+
+    Requires the admin role.
+    """
     orm, raw_key = create_api_key(
         db=db,
         name=payload.name,
@@ -79,8 +140,14 @@ def create_api_key_endpoint(
 def list_api_keys_endpoint(
     current_user: AuthUser = Depends(require_admin),
     db: Session = Depends(get_db),
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    keys = list_api_keys(db)
+    """List API keys with their status (active, expired or revoked).
+
+    Requires the admin role.
+    """
+    keys = list_api_keys(db)[offset : offset + limit]
     items = [
         ApiKeyItem(
             id=k.id,
@@ -90,6 +157,7 @@ def list_api_keys_endpoint(
             revoked_at=k.revoked_at,
             created_at=k.created_at,
             created_by=k.created_by,
+            status=_key_status(k.revoked_at, k.expires_at),
         )
         for k in keys
     ]
@@ -102,9 +170,13 @@ def revoke_api_key_endpoint(
     current_user: AuthUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    """Revoke an API key, or 404 if it cannot be found.
+
+    Requires the admin role.
+    """
     success = revoke_key(db, key_id)
     if not success:
-        raise HTTPException(
+        raise CodedHTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="API key not found",
         )

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum as PyEnum
 
 from sqlalchemy import Column, DateTime, Enum, ForeignKey, Integer, String, Text
@@ -26,10 +26,14 @@ class SLADispute(Base):
     # Dispute metadata
     flagged_by = Column(String(255), nullable=False)
     dispute_reason = Column(Text, nullable=False)
-    flagged_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    flagged_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
 
     # Resolution metadata
-    status = Column(Enum(DisputeStatus), default=DisputeStatus.PENDING, nullable=False)
+    status = Column(
+        Enum(DisputeStatus, values_callable=lambda members: [member.value for member in members]),
+        default=DisputeStatus.PENDING,
+        nullable=False,
+    )
     resolved_by = Column(String(255), nullable=True)
     resolution_notes = Column(Text, nullable=True)
     resolved_at = Column(DateTime, nullable=True)
@@ -48,6 +52,6 @@ class DisputeAuditLog(Base):
     action = Column(String(50), nullable=False)  # e.g. "flagged", "resolved", "rejected"
     actor = Column(String(255), nullable=False)
     notes = Column(Text, nullable=True)
-    recorded_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    recorded_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
 
     dispute = relationship("SLADispute", back_populates="audit_logs")
