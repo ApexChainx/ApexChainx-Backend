@@ -244,6 +244,10 @@ class TxIndexerRepository:
         if not transactions:
             return 0
 
+        unique_transactions: dict[str, IndexedTransaction] = {}
+        for transaction in transactions:
+            unique_transactions.setdefault(transaction.transaction_hash, transaction)
+
         rows = [
             {
                 "id": tx.id,
@@ -258,7 +262,7 @@ class TxIndexerRepository:
                 "confirmed_at": datetime.now(UTC),
                 "retry_count": 0,
             }
-            for tx in transactions
+            for tx in unique_transactions.values()
         ]
         statement = (
             pg_insert(PaymentTransactionORM).values(rows).on_conflict_do_nothing(index_elements=["transaction_hash"])

@@ -25,7 +25,9 @@ Horizon /payments --fetch (retry)--> FetchedPage --parse--> IndexedTransaction[]
   `INSERT ... ON CONFLICT (transaction_hash) DO NOTHING`, so a re-delivered
   batch (retry, replay, overlapping runs) inserts zero rows rather than
   raising or duplicating a payment. `IndexResult.inserted` reports the rows
-  that were actually new.
+  that were actually new. The consumer also collapses repeated transaction
+  hashes within a page before persistence, and the repository independently
+  collapses duplicate hashes in a batch as a final guard.
 * **Strict parsing.** Amounts are converted from Horizon's decimal strings to
   exact stroops (7 decimal places) and timestamps are normalized to
   timezone-aware UTC. A record without a `transaction_hash` cannot take part
@@ -90,6 +92,26 @@ so a typo cannot silently turn the indexer into a tight retry loop.
   hung worker.
 * `HorizonPaymentSource` reads `STELLAR_HORIZON_URL` from the environment (see
   `docs/STELLAR_INTEGRATION.md`) and is inert unless the indexer is scheduled.
+
+### Duplicate-ingestion verification
+
+Run the focused consumer and repository coverage:
+
+```bash
+pytest -q \
+  tests/test_tx_indexer_consumer_idempotency.py \
+  tests/test_tx_indexer_ingest.py \
+  tests/test_tx_indexer_repository.py
+```
+
+The checks cover duplicate hashes in a single Horizon page, replaying a stored
+batch, and preserving the first stored row when a conflicting replay arrives.
+Operational impact should be monitored through the existing
+`tx_indexer_batch_indexed` log/health result: replays should report `inserted`
+as zero (or one for the first page when a later duplicate is removed within
+the consumer). Horizon data and transaction hashes are treated as untrusted
+input; deduplication does not overwrite an existing row, so conflicting
+re-deliveries cannot replace previously persisted chain data.
 
 ## Troubleshooting
 

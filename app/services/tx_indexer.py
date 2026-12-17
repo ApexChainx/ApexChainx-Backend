@@ -592,7 +592,6 @@ class TxIndexer:
     def _normalize_records(self, records: Sequence[Mapping[str, Any]]) -> tuple[list[IndexedTransaction], int]:
         if self._legacy_ingest:
             normalized: list[IndexedTransaction] = []
-            seen_hashes: set[str] = set()
             skipped = 0
             for record in records:
                 try:
@@ -600,14 +599,22 @@ class TxIndexer:
                 except TxIndexerRecordError:
                     skipped += 1
                     continue
-                if tx.transaction_hash in seen_hashes:
-                    continue
-                seen_hashes.add(tx.transaction_hash)
                 normalized.append(tx)
-            return normalized, skipped
+            return self._dedupe_transactions(normalized), skipped
 
         # Strict mode: fail the batch on invalid records (retry/tracing/tests).
-        return [parse_horizon_record(record) for record in records], 0
+        normalized = [parse_horizon_record(record) for record in records]
+        return self._dedupe_transactions(normalized), 0
+
+    @staticmethod
+    def _dedupe_transactions(
+        transactions: Sequence[IndexedTransaction],
+    ) -> list[IndexedTransaction]:
+        """Collapse repeated Horizon transaction hashes within an ingest page."""
+        unique: dict[str, IndexedTransaction] = {}
+        for transaction in transactions:
+            unique.setdefault(transaction.transaction_hash, transaction)
+        return list(unique.values())
 
     def _record_success(self, *, cursor: str | None, inserted: int) -> None:
         if self._state_recorder is not None:
