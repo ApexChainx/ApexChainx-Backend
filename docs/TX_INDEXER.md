@@ -161,6 +161,78 @@ heartbeat reports `no_successful_run`, never `down`. The response is
 unauthenticated, like `/health/readiness`; `last_error` is truncated to 240
 characters.
 
+### Lag monitoring and alerts
+
+The default acceptable lag is **120 seconds**, configured by
+`TX_INDEXER_HEALTH_MAX_LAG_SECONDS`. Treat `lag_seconds` as the age of the
+last successful indexer pass, not as the difference between the latest Stellar
+ledger and the persisted cursor. A fresh successful pass can therefore report
+low lag while still being behind the chain; use the cursor and pass results
+when diagnosing backlog.
+
+The health endpoint reports the signals below. Alert routing and evaluation
+belong to the deployment's monitoring system; the endpoint does not emit
+alerts itself.
+
+| Signal | Recommended response |
+| --- | --- |
+| `status=ok`, `lag_seconds <= max_lag_seconds` | Within the configured freshness objective. |
+| `status=degraded`, `reason=stale` | Warning when `lag_seconds` exceeds `max_lag_seconds` (120 seconds by default); page if it reaches 300 seconds. |
+| `status=degraded`, `reason=last_run_failed` | Warn on the first failure; page after 3 consecutive failures or 2 minutes continuously degraded, whichever comes first. Tune this to the actual scheduler interval. |
+| `status=degraded`, `reason=no_successful_run` | Check worker startup, the external scheduler, Redis heartbeat, and persisted cursor. Allow only the documented deployment startup grace; page if no successful pass occurs within 120 seconds after scheduling should have begun. |
+| HTTP `503`, `status=down`, `reason=database_unreachable` | Page immediately: indexer writes cannot be committed. |
+
+Use the 120-second threshold as a warning boundary and 300 seconds as a
+starting critical boundary, not a universal SLA. Set the scheduler interval
+well below the warning boundary (30 seconds is a reasonable starting point)
+and revisit both thresholds against observed Horizon latency, batch duration,
+and recovery requirements. A pass handles one page only, so a growing backlog
+may require repeated passes even when the most recent pass is successful.
+`index_transactions` is not currently on the Celery beat schedule: an external
+scheduler must invoke it and persist/pass its returned cursor. Without that,
+the probe will remain degraded with `no_successful_run`; a health check alone
+cannot make ingestion happen.
+
+#### Verify the probe and alert wiring
+
+1. From the same network path used by monitoring, query the endpoint and check
+   the HTTP code and health fields. Keep `last_error` out of broad logs or
+   dashboards; the health endpoint is unauthenticated.
+
+   ```bash
+   response=$(curl --silent --show-error --write-out '\n%{http_code}' \
+     http://localhost:8000/api/v1/indexer/health)
+   http_code=${response##*$'\n'}
+   body=${response%$'\n'*}
+   printf 'HTTP %s\n' "$http_code"
+   printf '%s\n' "$body" |
+     jq '{status, reason, lag_seconds, max_lag_seconds, consecutive_failures,
+          last_attempt_at, last_success_at,
+          database: .components.database.status,
+          state_store: .components.state_store.status}'
+   ```
+
+2. Confirm `max_lag_seconds` matches `TX_INDEXER_HEALTH_MAX_LAG_SECONDS` in
+   the running deployment, and compare `last_success_at` with the current UTC
+   time. Confirm that scheduled passes advance the persisted cursor and that
+   a caught-up pass can return `fetched: 0`.
+3. In staging, set a short positive lag threshold, run one successful pass,
+   then wait beyond that threshold. Verify that the probe returns HTTP 200 with
+   `status=degraded` and `reason=stale`, and that the warning rule fires. Restore
+   the production threshold after the check. Do not induce a production
+   database outage to test the `down` alert; validate that rule with a
+   controlled monitoring test or the existing health tests.
+4. Verify the monitoring system pages for HTTP 503 and applies the configured
+   failure/staleness escalation. Resolve the test alert and confirm it clears
+   after the probe returns to `ok`.
+
+The endpoint is intentionally unauthenticated and may expose a short,
+truncated error string. Restrict its network exposure to trusted health
+monitoring paths, avoid publishing response bodies externally, and do not put
+credentials or sensitive upstream response content in alert labels. Redis
+heartbeat loss is fail-open for ingestion but appears as degraded health; check
+the worker and Redis rather than treating it as proof of a database outage.
+
 ## Query path hardening (#716)
 
 The read side (`GET /api/v1/indexer/transactions`) accepts eleven optional
