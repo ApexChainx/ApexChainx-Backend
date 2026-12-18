@@ -3,6 +3,7 @@ import io
 import json
 from collections.abc import Generator, Iterable, Iterator
 
+from app.core.pii import redact_value
 from app.models.outage import Outage
 
 CSV_FIELDNAMES = [
@@ -24,7 +25,7 @@ CSV_FIELDNAMES = [
 
 
 def _serialize_outage(outage: Outage) -> dict:
-    return outage.model_dump(mode="json")
+    return redact_value(outage.model_dump(mode="json"))
 
 
 def export_outages(outages: Iterable[Outage], format: str = "json"):

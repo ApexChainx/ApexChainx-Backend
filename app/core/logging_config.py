@@ -30,6 +30,8 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Optional
 
+from app.core.pii import install_pii_filter, redact_value
+
 SERVICE_NAME = "apexchainx-be"
 CONTEXT_FIELDS = ("request_id", "correlation_id", "user", "route")
 
@@ -178,7 +180,7 @@ class JsonFormatter(logging.Formatter):
         elif record.exc_text:
             entry["exception"] = record.exc_text
 
-        return json.dumps(entry, default=str)
+        return json.dumps(redact_value(entry), default=str)
 
 
 class _JsonFormatter(JsonFormatter):
@@ -203,6 +205,7 @@ def configure_logging(level: str | int | None = None) -> None:
             "version": 1,
             "disable_existing_loggers": False,
             "filters": {
+                "pii": {"()": "app.core.pii.PIIRedactionFilter"},
                 "correlation_id": {
                     "()": "app.core.logging_config.CorrelationIdFilter",
                 }
@@ -220,9 +223,10 @@ def configure_logging(level: str | int | None = None) -> None:
                     "class": "logging.StreamHandler",
                     "formatter": "json" if log_format == "json" else "plain",
                     "stream": "ext://sys.stdout",
-                    "filters": ["correlation_id"],
+                    "filters": ["correlation_id", "pii"],
                 }
             },
             "root": {"level": level, "handlers": ["console"]},
         }
     )
+    install_pii_filter()  # also covers uvicorn's own handlers (e.g. access logs)

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.logging_config import JsonFormatter, configure_logging
+from app.core.pii import redact_value
 from app.utils.correlation_ctx import get_correlation_id
 
 
@@ -51,6 +52,7 @@ class StructuredLogger:
         exc_info: bool = False,
         **kwargs: Any,
     ) -> None:
+        kwargs = redact_value(kwargs)
         payload = self._format_message(level_name, message, **kwargs)
         self.logger.log(log_level, payload, extra={"structured_fields": kwargs}, exc_info=exc_info)
 

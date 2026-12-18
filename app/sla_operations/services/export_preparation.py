@@ -19,6 +19,8 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
+from app.core.pii import redact_value
+
 DEFAULT_EXPORT_NAME = "sla_operations"
 
 
@@ -179,6 +181,7 @@ def prepare_export_dataset(
     sort_by: str | None = None,
     descending: bool = False,
     max_rows: int | None = None,
+    redact_pii: bool = True,
 ) -> ExportDataset:
     """Build a deterministic export dataset from mappings or attribute objects.
 
@@ -186,6 +189,8 @@ def prepare_export_dataset(
     first appearance across ``records``. Missing values use the column default,
     ``sort_by`` is a stable total ordering across mixed value types, and
     ``max_rows`` is applied after sorting. A negative ``max_rows`` is rejected.
+    Unless ``redact_pii`` is False, secrets and PII are redacted (see
+    :mod:`app.core.pii`) before values are rendered to rows.
     """
     if max_rows is not None and max_rows < 0:
         raise ValueError("max_rows must be non-negative")
@@ -198,6 +203,9 @@ def prepare_export_dataset(
         normalized_records.sort(key=lambda record: _sort_key(record, sort_by, default), reverse=descending)
     if max_rows is not None:
         normalized_records = normalized_records[:max_rows]
+
+    if redact_pii:
+        normalized_records = [redact_value(record) for record in normalized_records]
 
     rows = tuple(
         tuple(_normalize_value(_read(record, column.key, column.default)) for column in resolved_columns)
