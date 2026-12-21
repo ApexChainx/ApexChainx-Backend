@@ -29,12 +29,12 @@ from app.services.metrics import increment_counter, set_gauge
 
 logger = logging.getLogger(__name__)
 
-_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+/=\-]*$")
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_SEQUENCE_FIELDS = ("sequence", "ledger", "ledger_sequence")
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+/=\-]*$")  # Must start alphanumeric.
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # Keeps tab, LF and CR.
+_SEQUENCE_FIELDS = ("sequence", "ledger", "ledger_sequence")  # In priority order.
 _IDENTIFIER_FIELDS = ("hash", "id", "tx_hash", "transaction_hash", "paging_token")
-_MAX_SEQUENCE = 2**63 - 1
-_MAX_BACKOFF_EXPONENT = 32
+_MAX_SEQUENCE = 2**63 - 1  # Signed 64-bit maximum.
+_MAX_BACKOFF_EXPONENT = 32  # Stops 2**n growing without bound.
 
 
 class BlockPollerError(Exception):
@@ -72,7 +72,7 @@ class SlidingWindowRateLimiter:
         max_requests: int,
         window_seconds: float,
         *,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.monotonic,  # Unaffected by wall-clock changes.
     ) -> None:
         if max_requests <= 0:
             raise ValueError("max_requests must be > 0")
@@ -82,7 +82,7 @@ class SlidingWindowRateLimiter:
         self._max_requests = max_requests
         self._window_seconds = window_seconds
         self._clock = clock
-        self._timestamps: deque[float] = deque()
+        self._timestamps: deque[float] = deque()  # Oldest request on the left.
         self._lock = threading.Lock()
 
     @property
@@ -94,6 +94,7 @@ class SlidingWindowRateLimiter:
         return self._window_seconds
 
     def _discard_expired(self, now: float) -> None:
+        # Caller must hold self._lock.
         cutoff = now - self._window_seconds
         while self._timestamps and self._timestamps[0] <= cutoff:
             self._timestamps.popleft()
@@ -140,16 +141,16 @@ def compute_retry_delay(
         return delay
 
     jitter = delay * min(jitter_ratio, 1.0)
-    lower_bound = delay - jitter
-    generator = rng or random
+    lower_bound = delay - jitter  # Jitter only shortens the delay.
+    generator = rng or random  # Injectable for deterministic tests.
     return max(0.0, min(max_delay, lower_bound + generator.uniform(0.0, jitter)))
 
 
 def _clean_text(value: str, *, field: str, max_length: int) -> str:
-    if "\x00" in value:
+    if "\x00" in value:  # Null bytes are rejected, not silently stripped.
         raise BlockPollerValidationError(f"{field} must not contain null bytes.")
     cleaned = _CONTROL_CHARS_RE.sub("", value)
-    if len(cleaned) > max_length:
+    if len(cleaned) > max_length:  # Length is checked after cleaning.
         raise BlockPollerValidationError(f"{field} exceeds the maximum length of {max_length} characters.")
     return cleaned
 
@@ -174,7 +175,7 @@ def _sanitize_mapping(value: dict[Any, Any], *, depth: int, field: str) -> dict[
     sanitized: dict[str, Any] = {}
     for raw_key, raw_item in value.items():
         key = _sanitize_key(raw_key, field=field)
-        if key in sanitized:
+        if key in sanitized:  # Two raw keys can collapse into one after cleaning.
             raise BlockPollerValidationError(f"{field} contains duplicate keys after sanitization: {key!r}.")
         sanitized[key] = _sanitize_value(raw_item, depth=depth + 1, field=f"{field}.{key}")
     return sanitized
@@ -187,7 +188,7 @@ def _sanitize_sequence_value(value: Any, *, depth: int, field: str) -> list[Any]
 
 
 def _sanitize_value(value: Any, *, depth: int, field: str) -> Any:
-    if depth > settings.BLOCK_POLLER_MAX_DEPTH:
+    if depth > settings.BLOCK_POLLER_MAX_DEPTH:  # Bounds recursion.
         raise BlockPollerValidationError(f"{field} exceeds the maximum nesting depth.")
 
     if value is None or isinstance(value, bool):
@@ -196,7 +197,7 @@ def _sanitize_value(value: Any, *, depth: int, field: str) -> Any:
         return value
 
     if isinstance(value, float):
-        if not math.isfinite(value):
+        if not math.isfinite(value):  # Rejects NaN and infinity.
             raise BlockPollerValidationError(f"{field} must be a finite number.")
         return value
 
@@ -207,7 +208,7 @@ def _sanitize_value(value: Any, *, depth: int, field: str) -> Any:
             max_length=settings.BLOCK_POLLER_MAX_STRING_LENGTH,
         )
 
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple)):  # Tuples are returned as lists.
         return _sanitize_sequence_value(value, depth=depth, field=field)
 
     if isinstance(value, dict):
@@ -219,7 +220,7 @@ def _sanitize_value(value: Any, *, depth: int, field: str) -> Any:
 def _validate_payload_size(payload: Any) -> None:
     try:
         encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError) as exc:  # RecursionError from very deep nesting is not caught here.
         raise BlockPollerValidationError("Block payload must be JSON serializable.") from exc
 
     if len(encoded) > settings.BLOCK_POLLER_MAX_PAYLOAD_BYTES:
@@ -233,12 +234,12 @@ def _extract_sequence(block: dict[str, Any]) -> int:
     if raw_value is None:
         raise BlockPollerValidationError("Block payload must include a sequence or ledger number.")
 
-    if isinstance(raw_value, bool):
+    if isinstance(raw_value, bool):  # bool is a subclass of int, so check it first.
         raise BlockPollerValidationError("Block sequence must be an integer.")
 
     if isinstance(raw_value, str):
         candidate = raw_value.strip()
-        if not candidate.isdigit():
+        if not candidate.isdigit():  # Note: some Unicode digits pass this but fail int().
             raise BlockPollerValidationError("Block sequence must be a non-negative integer.")
         sequence = int(candidate)
     elif isinstance(raw_value, int):
@@ -268,7 +269,7 @@ def _sanitize_identifier(value: Any, *, field: str) -> str:
 def _sanitize_identifiers(record: dict[str, Any], *, prefix: str) -> dict[str, Any]:
     for key in _IDENTIFIER_FIELDS:
         if key in record:
-            record[key] = _sanitize_identifier(
+            record[key] = _sanitize_identifier(  # Mutates the already-copied record.
                 record[key],
                 field=f"{prefix}.{key}",
             )
@@ -281,7 +282,7 @@ def _sanitize_transaction(transaction: dict[str, Any], *, index: int) -> dict[st
 
 def _sanitize_transactions(block: dict[str, Any]) -> None:
     transactions = block.get("transactions")
-    if transactions is None:
+    if transactions is None:  # Transactions are optional.
         return
 
     if not isinstance(transactions, list):
@@ -307,7 +308,7 @@ def sanitize_block_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise BlockPollerValidationError("Block payload must be an object.")
 
-    _validate_payload_size(payload)
+    _validate_payload_size(payload)  # Cheap guard before walking the structure.
     block = _sanitize_value(payload, depth=0, field="block")
     block["sequence"] = _extract_sequence(block)
     _sanitize_identifiers(block, prefix="block")
@@ -340,7 +341,8 @@ class BlockPoller:
 
         self._fetch_block = fetch_block
         self._process_block = process_block
-        self._next_sequence = start_sequence
+        self._next_sequence = start_sequence  # Held in memory only; lost on restart.
+        # "is not None" checks keep explicit zero values from falling back to settings.
         self._poll_interval_seconds = _positive_option(
             poll_interval_seconds if poll_interval_seconds is not None else settings.BLOCK_POLLER_POLL_INTERVAL_SECONDS,
             "poll_interval_seconds",
@@ -370,7 +372,7 @@ class BlockPoller:
         )
         self._sleep = sleep
         self._rng = rng
-        self._poll_lock = threading.Lock()
+        self._poll_lock = threading.Lock()  # Prevents overlapping poll cycles.
         self._stop_event: threading.Event | None = None
         self._thread: threading.Thread | None = None
 
@@ -388,15 +390,15 @@ class BlockPoller:
             return self._poll_once_locked()
 
     def _poll_once_locked(self) -> PollResult:
-        if not self._rate_limiter.try_acquire():
+        if not self._rate_limiter.try_acquire():  # One slot per cycle; retries do not use extra slots.
             increment_counter("block_poller_rate_limited_total")
             logger.warning("Block poller rate limit reached; skipping fetch for sequence %d.", self._next_sequence)
             return PollResult(status=PollStatus.RATE_LIMITED)
 
         block, attempts = self._fetch_with_retry(self._next_sequence)
-        self._process_with_metrics(block)
+        self._process_with_metrics(block)  # If this raises, the same block is fetched again next cycle.
 
-        sequence = block["sequence"]
+        sequence = block["sequence"]  # Not checked against the requested sequence.
         self._next_sequence = sequence + 1
         set_gauge("block_poller_next_sequence", float(self._next_sequence))
         increment_counter("block_poller_blocks_processed_total")
@@ -425,11 +427,11 @@ class BlockPoller:
             try:
                 block = sanitize_block_payload(self._fetch_block(sequence))
                 return block, attempts
-            except BlockPollerValidationError:
+            except BlockPollerValidationError:  # Not retried within this cycle.
                 increment_counter("block_poller_validation_failures_total")
                 raise
             except Exception as exc:
-                if attempts > self._max_retries:
+                if attempts > self._max_retries:  # Total attempts = max_retries + 1.
                     increment_counter("block_poller_fetch_failures_total")
                     raise BlockPollerFetchError(f"Failed to fetch block {sequence} after {attempts} attempts.") from exc
 
@@ -443,11 +445,11 @@ class BlockPoller:
                     exc,
                     delay,
                 )
-                self._sleep(delay)
+                self._sleep(delay)  # stop() cannot interrupt this sleep.
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         """Poll until ``stop_event`` is set or :meth:`stop` is called."""
-        stop = stop_event or threading.Event()
+        stop = stop_event or threading.Event()  # stop() only reaches events created by start().
         while not stop.is_set():
             try:
                 self.poll_once()
@@ -455,13 +457,13 @@ class BlockPoller:
                 logger.error("Block poller cycle failed: %s", exc)
             except Exception:
                 logger.exception("Unexpected block poller failure.")
-            stop.wait(self._poll_interval_seconds)
+            stop.wait(self._poll_interval_seconds)  # Returns early when stopped.
 
     def start(self) -> None:
         """Start the poller on a background daemon thread."""
         if self.is_running:
             return
-        self._stop_event = threading.Event()
+        self._stop_event = threading.Event()  # Fresh event allows a restart.
         self._thread = threading.Thread(
             target=self.run_forever,
             args=(self._stop_event,),
