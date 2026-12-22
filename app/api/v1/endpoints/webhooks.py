@@ -9,6 +9,7 @@ from sqlalchemy import String, cast, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.api.v1.endpoints.webhook_errors import (
     DELIVERY_NOT_FOUND,
     VALIDATION_ERROR,
@@ -192,6 +193,7 @@ class PaginatedWebhookDeliveries(BaseModel):
     limit: int
     returned: int
     has_more: bool
+    next: int | None = None
 
 
 class PaginatedWebhookList(BaseModel):
@@ -209,6 +211,9 @@ class PaginatedWebhookList(BaseModel):
     page_size: int
     returned: int
     has_more: bool
+    limit: int | None = None
+    offset: int | None = None
+    next: int | None = None
 
 
 class WebhookSecretRotateResponse(BaseModel):
@@ -473,13 +478,17 @@ def list_webhooks(
     )
     total = paged[0].total_count if paged else query.order_by(None).count()
     items = [_serialize_webhook(row[0]) for row in paged]
+    metadata = pagination_metadata(total, page_size, offset, len(items))
     return PaginatedWebhookList(
         items=items,
         total=total,
         page=page,
         page_size=page_size,
         returned=len(items),
-        has_more=offset + len(items) < total,
+        has_more=metadata["has_more"],
+        limit=metadata["limit"],
+        offset=metadata["offset"],
+        next=metadata["next"],
     )
 
 
@@ -627,13 +636,15 @@ def list_webhook_deliveries(
     )
     total = paged[0].total_count if paged else query.order_by(None).count()
     items = [_serialize_delivery(row[0]) for row in paged]
+    metadata = pagination_metadata(total, limit, offset, len(items))
     return PaginatedWebhookDeliveries(
         items=items,
         total=total,
         offset=offset,
         limit=limit,
         returned=len(items),
-        has_more=offset + len(items) < total,
+        has_more=metadata["has_more"],
+        next=metadata["next"],
     )
 
 

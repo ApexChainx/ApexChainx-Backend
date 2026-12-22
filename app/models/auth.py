@@ -107,6 +107,11 @@ class SessionInventoryResponse(BaseModel):
     sessions: list[SessionInfo]
     total_count: int
     active_count: int
+    total: int | None = None
+    limit: int | None = None
+    offset: int | None = None
+    next: int | None = None
+    has_more: bool = False
 
 
 class LogoutAllSessionsResponse(BaseModel):

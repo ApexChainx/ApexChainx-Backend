@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.coded_errors import CodedHTTPException
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.api.v1.endpoints.sla import _invalidate_analytics_cache
 from app.core.config import settings
 from app.core.lock import ConcurrencyLockError, advisory_lock_nowait
@@ -87,7 +88,14 @@ def list_violations(
     Requires the engineer role.
     """
     repo = OutageRepository(db)
-    return repo.list_violations(page=page, page_size=page_size)
+    result = repo.list_violations(page=page, page_size=page_size)
+    if isinstance(result, dict):
+        result.update(
+            pagination_metadata(
+                result.get("total"), page_size, (page - 1) * page_size, len(result.get("items", []))
+            )
+        )
+    return result
 
 
 @router.get("/")
@@ -161,7 +169,7 @@ def list_outages(
             sort_direction=sort_direction,
         )
 
-    return repo.list(
+    result = repo.list(
         severity=severity,
         status=status,
         search=search,
@@ -173,6 +181,11 @@ def list_outages(
         sort_direction=sort_direction,
         include_total=include_total,
     )
+    metadata = pagination_metadata(
+        result["total"], page_size, (page - 1) * page_size, len(result["items"])
+    )
+    result.update(metadata)
+    return result
 
 
 @router.get("/{outage_id}", response_model=Outage)

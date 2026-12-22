@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.coded_errors import CodedHTTPException
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.core.config import settings
 from app.core.security import require_admin, require_engineer
 from app.db.session import get_db
@@ -120,7 +121,17 @@ def list_payments(
         sort_by=sort_by.value,
         sort_dir=sort_dir.value,
     )
-    return PaginatedPayments(items=items, total=total, page=page, page_size=page_size)
+    metadata = pagination_metadata(total, page_size, (page - 1) * page_size, len(items))
+    return PaginatedPayments(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        limit=metadata["limit"],
+        offset=metadata["offset"],
+        next=metadata["next"],
+        has_more=metadata["has_more"],
+    )
 
 
 # BE-287: mirrors GET /outages/export (app/utils/exporter.py conventions) —

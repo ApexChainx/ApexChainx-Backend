@@ -104,6 +104,10 @@ class WalletListResponse(BaseModel):
     total: int | None = None
     page: int
     page_size: int
+    limit: int | None = None
+    offset: int | None = None
+    next: int | None = None
+    has_more: bool = False
 
 
 # ── Health check (#698) ────────────────────────────────────────────────────────

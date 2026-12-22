@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.coded_errors import CodedHTTPException
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.core.config import settings
 from app.core.db_retry import run_with_db_retry
 from app.core.rate_limiter import rate_limiter, with_rate_limit_responses
@@ -454,6 +455,7 @@ def get_session_inventory(
         sessions=session_infos,
         total_count=len(sessions),
         active_count=active_count,
+        **pagination_metadata(len(sessions), limit, offset, len(session_infos)),
     )
 
 
@@ -477,6 +479,7 @@ def get_admin_session_inventory(
         sessions=session_infos,
         total_count=len(sessions),
         active_count=active_count,
+        **pagination_metadata(len(sessions), limit, offset, len(session_infos)),
     )
 
 

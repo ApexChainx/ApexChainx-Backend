@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.api.coded_errors import CodedHTTPException
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.core.security import require_admin
 from app.db.session import get_db
 from app.models.auth import AuthUser
@@ -95,6 +96,11 @@ class ApiKeyItem(BaseModel):
 
 class ApiKeyListResponse(BaseModel):
     keys: list[ApiKeyItem]
+    total: int = 0
+    limit: int = 100
+    offset: int = 0
+    next: int | None = None
+    has_more: bool = False
 
 
 class ApiKeyRevokeResponse(BaseModel):
@@ -147,7 +153,9 @@ def list_api_keys_endpoint(
 
     Requires the admin role.
     """
-    keys = list_api_keys(db)[offset : offset + limit]
+    all_keys = list_api_keys(db)
+    keys = all_keys[offset : offset + limit]
+    metadata = pagination_metadata(len(all_keys), limit, offset, len(keys))
     items = [
         ApiKeyItem(
             id=k.id,
@@ -161,7 +169,7 @@ def list_api_keys_endpoint(
         )
         for k in keys
     ]
-    return ApiKeyListResponse(keys=items)
+    return ApiKeyListResponse(keys=items, **metadata)
 
 
 @router.delete("/{key_id}", response_model=ApiKeyRevokeResponse)

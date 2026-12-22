@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.coded_errors import CodedHTTPException
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.core.security import require_admin, require_engineer, require_engineer_or_admin
 from app.db.session import get_db
 from app.models.orm.sla import SLAResultORM
@@ -72,6 +73,7 @@ def list_disputes(
     )
     total = paged[0][1] if paged else query.order_by(None).count()
     items = [row[0] for row in paged]
+    metadata = pagination_metadata(total, page_size, offset, len(items))
 
     return PaginatedDisputeList(
         items=items,
@@ -79,7 +81,10 @@ def list_disputes(
         page=page,
         page_size=page_size,
         returned=len(items),
-        has_more=offset + len(items) < total,
+        has_more=metadata["has_more"],
+        limit=metadata["limit"],
+        offset=metadata["offset"],
+        next=metadata["next"],
     )
 
 

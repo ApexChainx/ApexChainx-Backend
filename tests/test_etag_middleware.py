@@ -16,6 +16,10 @@ def create_app() -> FastAPI:
     async def small() -> Response:
         return Response(content=b"small body", media_type="text/plain")
 
+    @app.get("/private")
+    async def private() -> Response:
+        return Response(content=b"private body", media_type="text/plain", headers={"Cache-Control": "no-store"})
+
     @app.get("/large")
     async def large() -> Response:
         return Response(content=b"x" * (MAX_ETAG_BODY_BYTES + 1), media_type="text/plain")
@@ -92,3 +96,19 @@ def test_etag_and_if_none_match():
     r2 = client.get("/small", headers={"If-None-Match": etag})
     assert r2.status_code == 304
     assert r2.headers.get("etag") == etag
+
+
+def test_if_none_match_accepts_list_wildcard_and_weak_validators():
+    with TestClient(create_app()) as client:
+        etag = client.get("/small").headers["etag"]
+
+        for value in ("*", f'"other", {etag}', f"W/{etag[2:]}", f'"other", W/{etag[2:]}'):
+            assert client.get("/small", headers={"If-None-Match": value}).status_code == 304
+
+
+def test_no_store_response_is_not_tagged_and_ignores_conditional_request():
+    with TestClient(create_app()) as client:
+        response = client.get("/private")
+
+    assert response.status_code == 200
+    assert "etag" not in response.headers

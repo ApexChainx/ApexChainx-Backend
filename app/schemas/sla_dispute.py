@@ -50,6 +50,9 @@ class PaginatedDisputeList(BaseModel):
     page_size: int
     returned: int
     has_more: bool
+    limit: int | None = None
+    offset: int | None = None
+    next: int | None = None
 
 
 class DisputeAuditLogResponse(BaseModel):

@@ -1163,13 +1163,31 @@ GET /api/v1/outages?limit=20&offset=40
   "total": 145,
   "limit": 20,
   "offset": 40,
-  "has_next": true,
-  "has_previous": true,
-  "next_offset": 60,
-  "previous_offset": 20,
+  "has_more": true,
+  "next": 60,
   "results": [...]
 }
 ```
+
+Offset-based list responses use a consistent metadata contract:
+
+- `total` — number of matching rows, or `null` when the endpoint was asked to
+  skip the count.
+- `limit` — maximum rows requested in this page.
+- `offset` — number of matching rows skipped before this page.
+- `next` — offset of the next page, or `null` when this is the last page.
+- `has_more` — whether another page exists.
+
+Endpoints that predate this contract keep their existing `page`, `page_size`,
+`returned`, `items`, `keys`, or `sessions` fields for backwards compatibility.
+Cursor-based endpoints continue to use `next_cursor`/`has_more`; callers must
+not mix the two pagination modes in one request.
+
+Cacheable GET and HEAD responses may include a weak `ETag`. Clients can send
+that value back as `If-None-Match` (or `*` when they already hold a cached copy)
+to receive `304 Not Modified` with an empty body. ETags are not emitted for
+non-2xx responses, streaming responses, configured excluded paths, or responses
+marked `no-store`, `no-cache`, or `private`.
 
 ---
 

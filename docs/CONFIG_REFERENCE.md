@@ -109,3 +109,7 @@ restart; a partial fix will produce a shorter but equally explicit error list.
 This is why tests call `validate_critical_settings()` with isolated
 `Settings.model_construct(...)` instances instead of relying on process
 environment state — see `tests/test_config_validation_hardening.py`.
+
+Use the [configuration drift checklist](CONFIG_DRIFT_CHECKLIST.md) before every
+release to compare dev/staging/prod settings, verify startup guards, and record
+intentional environment differences.

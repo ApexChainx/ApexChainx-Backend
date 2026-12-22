@@ -24,6 +24,7 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.v1.endpoints.pagination import pagination_metadata
 from app.core.exceptions import ApexConflictError, ApexWalletAlreadyExistsError
 from app.core.tracing import traced
 from app.models.orm.wallet import WalletORM
@@ -390,9 +391,16 @@ class WalletRegistry:
         """
         repo = WalletRepository(db)
         result = repo.list_wallets(page=page, page_size=page_size, include_total=include_total)
+        metadata = pagination_metadata(
+            result["total"], page_size, (page - 1) * page_size, len(result["items"])
+        )
         return WalletListResponse(
             items=[_orm_to_pydantic(orm) for orm in result["items"]],
             total=result["total"],
             page=result["page"],
             page_size=result["page_size"],
+            limit=metadata["limit"],
+            offset=metadata["offset"],
+            next=metadata["next"],
+            has_more=metadata["has_more"],
         )

@@ -40,8 +40,8 @@ class ContentTypeMiddleware(BaseHTTPMiddleware):
             if has_body:
                 content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
 
-                is_allowed = any(
-                    content_type == allowed or content_type.startswith(allowed) for allowed in ALLOWED_CONTENT_TYPES
+                is_allowed = content_type in ALLOWED_CONTENT_TYPES or (
+                    content_type.startswith("application/") and content_type.endswith("+json")
                 )
 
                 if not is_allowed:

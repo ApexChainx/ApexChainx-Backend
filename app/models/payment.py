@@ -98,3 +98,7 @@ class PaginatedPayments(BaseModel):
     total: int
     page: int = Field(..., ge=1)
     page_size: int = Field(..., ge=1, le=100)
+    limit: int | None = None
+    offset: int | None = None
+    next: int | None = None
+    has_more: bool = False
