@@ -549,3 +549,16 @@ semantics, tests and CI gates; the follow-up implementation PRs can proceed
 mechanically. The key finding recorded here is that `TxIndexer` itself must be
 introduced first — the four issues describe its non-functional requirements,
 not edits to an existing module.
+This PR is documentation only, per the agreed approach. #706–#709 are specified
+to the level of concrete modules, metrics, SQL/DDL, cache keys, limiter
+semantics, tests and CI gates; the follow-up implementation PRs can proceed
+mechanically. The key finding recorded here is that `TxIndexer` itself must be
+introduced first — the four issues describe its non-functional requirements,
+not edits to an existing module.
+
+This PR is documentation only, per the agreed approach. #706–#709 are specified
+to the level of concrete modules, metrics, SQL/DDL, cache keys, limiter
+semantics, tests and CI gates; the follow-up implementation PRs can proceed
+mechanically. The key finding recorded here is that `TxIndexer` itself must be
+introduced first — the four issues describe its non-functional requirements,
+not edits to an existing module.
